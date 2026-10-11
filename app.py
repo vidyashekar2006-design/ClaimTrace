@@ -357,132 +357,23 @@ st.markdown(
         color: var(--muted);
     }
 
-/* ---------- Tables and dataframes ---------- */
-div[data-testid="stDataFrame"],
-div[data-testid="stTable"] {
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    overflow: hidden;
-}
+    @media (max-width: 700px) {
+        .block-container {
+            padding: 1rem 1rem 3rem 1rem;
+        }
 
-div[data-testid="stDataFrame"] [role="columnheader"] {
-    background: #F1F3EE;
-    color: #374151;
-    font-weight: 600;
-}
+        .hero-title {
+            font-size: 2.45rem;
+        }
 
-div[data-testid="stDataFrame"] [role="gridcell"] {
-    color: var(--ink);
-    font-size: 0.9rem;
-}
+        .evidence-shell {
+            padding: .9rem;
+        }
 
-/* ---------- Tabs ---------- */
-div[data-testid="stTabs"] [role="tablist"] {
-    gap: 0.45rem;
-    border-bottom: 1px solid var(--line);
-}
-
-div[data-testid="stTabs"] button[role="tab"] {
-    color: var(--muted);
-    font-weight: 600;
-    padding: 0.7rem 1rem;
-    border-radius: 8px 8px 0 0;
-}
-
-div[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-    color: var(--olive);
-    border-bottom: 3px solid var(--olive);
-}
-
-/* ---------- Inputs ---------- */
-div[data-testid="stTextArea"] textarea,
-div[data-testid="stTextInput"] input,
-div[data-testid="stSelectbox"] div[data-baseweb="select"] {
-    background: #FFFFFF;
-    border-radius: 9px;
-}
-
-div[data-testid="stTextArea"] textarea:focus,
-div[data-testid="stTextInput"] input:focus {
-    border-color: var(--olive);
-    box-shadow: 0 0 0 1px var(--olive);
-}
-
-/* ---------- Dividers and supporting text ---------- */
-hr {
-    border-color: var(--line);
-}
-
-.stCaption,
-[data-testid="stCaptionContainer"] {
-    color: var(--muted);
-}
-
-/* ---------- Responsive spacing ---------- */
-@media (max-width: 700px) {
-    .block-container {
-        padding: 1rem 0.85rem 2.5rem 0.85rem;
+        .verdict-value {
+            font-size: 1.6rem;
+        }
     }
-
-    .section-heading {
-        font-size: 1.45rem;
-    }
-
-    .evidence-shell {
-        padding: 0.85rem;
-    }
-}
-
-/* ---------- Consistent section spacing ---------- */
-.section-heading {
-    color: var(--ink);
-    line-height: 1.3;
-    margin-top: 0.35rem;
-    margin-bottom: 0.45rem;
-}
-
-.section-note {
-    color: var(--muted);
-    line-height: 1.65;
-    margin-bottom: 1.15rem;
-}
-
-.eyebrow-rule {
-    margin: 2rem 0;
-    border-top: 1px solid var(--line);
-}
-
-/* ---------- Professional footer ---------- */
-.footer-note {
-    margin-top: 3rem;
-    padding: 1.2rem 0 0.5rem;
-    border-top: 1px solid var(--line);
-    color: var(--muted);
-    font-family: 'DM Mono', monospace;
-    font-size: 0.68rem;
-    line-height: 1.8;
-    letter-spacing: 0.035em;
-}
-
-/* ---------- Form spacing ---------- */
-div[data-testid="stForm"] {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 1.25rem;
-    box-shadow: 0 2px 8px rgba(31, 41, 55, 0.025);
-}
-
-/* ---------- Consistent interactive states ---------- */
-button:focus-visible,
-input:focus-visible,
-textarea:focus-visible {
-    outline: 2px solid var(--olive);
-    outline-offset: 2px;
-}
-
-
-    
     </style>
     """,
     unsafe_allow_html=True,
@@ -761,26 +652,28 @@ if result:
             unsafe_allow_html=True,
         )
 
-        
-
-        st.info(
-            f"Model confidence: {confidence:.1%}. "
-            "This represents the model's confidence in its prediction, "
-            "not a guarantee that the claim is factually correct. "
-            "Review the retrieved evidence before drawing a conclusion."
+        st.caption(
+            f"Model confidence: {confidence:.1%}. This is the model's confidence "
+            "in its prediction, not a guarantee that the claim is true."
         )
 
         a, b, c, d = st.columns(4)
         a.metric("Retrieval method", retrieval_method.upper())
-        b.metric("Evidence returned", len(evidence))
-        c.metric(
-            "Retrieval time",
-            f"{retrieval_ms:.1f} ms",
-        )
-        d.metric(
-            "Total time",
-            f"{total_ms:.1f} ms",
-        )
+        a.metric("Evidence returned", len(evidence))
+        b.metric("Model", "Baseline" if use_baseline else "Neural NLI")
+
+        try:
+            retrieval_ms = float(latencies.get("retrieval_seconds", 0) or 0) * 1000
+        except (TypeError, ValueError):
+            retrieval_ms = 0.0
+
+        try:
+            total_ms = float(latencies.get("total_seconds", 0) or 0) * 1000
+        except (TypeError, ValueError):
+            total_ms = 0.0
+
+        c.metric("Retrieval time", f"{retrieval_ms:.1f} ms")
+        d.metric("Total time", f"{total_ms:.1f} ms")
 
         st.markdown('<hr class="eyebrow-rule">', unsafe_allow_html=True)
 
