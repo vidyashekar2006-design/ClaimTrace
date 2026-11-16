@@ -14,7 +14,7 @@ Supported labels:
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 
 # ============================================================
@@ -37,16 +37,31 @@ ALL_LABELS = [
 # ============================================================
 
 def _normalize(text: str) -> str:
-    """Normalize text."""
+    """Normalize text for lexical comparison."""
+
     text = str(text).lower()
-    text = re.sub(r"[^a-z0-9\s']", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
+
+    text = re.sub(
+        r"[^a-z0-9\s']",
+        " ",
+        text,
+    )
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text,
+    ).strip()
+
     return text
 
 
 def _tokens(text: str) -> set[str]:
     """Return normalized tokens."""
-    return set(_normalize(text).split())
+
+    return set(
+        _normalize(text).split()
+    )
 
 
 def _content_tokens(text: str) -> set[str]:
@@ -69,8 +84,7 @@ def _content_tokens(text: str) -> set[str]:
         "he", "she", "it",
         "they", "them",
         "his", "her", "their",
-        "not", "no", "never",
-        "none", "any",
+        "also", "which",
     }
 
     return {
@@ -85,7 +99,7 @@ def _content_overlap(
     claim: str,
     evidence: str,
 ) -> float:
-    """Calculate overlap of claim content words with evidence."""
+    """Calculate claim-content overlap with evidence."""
 
     claim_tokens = _content_tokens(claim)
     evidence_tokens = _content_tokens(evidence)
@@ -93,22 +107,21 @@ def _content_overlap(
     if not claim_tokens:
         return 0.0
 
-    return len(
-        claim_tokens & evidence_tokens
-    ) / len(claim_tokens)
+    return (
+        len(claim_tokens & evidence_tokens)
+        / len(claim_tokens)
+    )
 
 
 def _shared_content_count(
     claim: str,
     evidence: str,
 ) -> int:
-    """Count shared content words."""
-
-    claim_tokens = _content_tokens(claim)
-    evidence_tokens = _content_tokens(evidence)
+    """Count shared meaningful words."""
 
     return len(
-        claim_tokens & evidence_tokens
+        _content_tokens(claim)
+        & _content_tokens(evidence)
     )
 
 
@@ -149,11 +162,20 @@ def _has_negation(text: str) -> bool:
     )
 
 
+# ============================================================
+# RESULT HELPER
+# ============================================================
+
 def _make_result(
     label: str,
     confidence: float,
 ) -> Dict[str, object]:
-    """Create a standard ClaimTrace result."""
+    """Create a standard verification result."""
+
+    confidence = max(
+        0.0,
+        min(float(confidence), 1.0),
+    )
 
     probabilities = {
         LABEL_SUPPORTED: 0.0,
@@ -171,7 +193,7 @@ def _make_result(
         if item != label
     ]
 
-    if remaining > 0:
+    if remaining > 0 and len(other_labels) == 2:
         probabilities[other_labels[0]] = remaining / 2
         probabilities[other_labels[1]] = remaining / 2
 
@@ -190,41 +212,31 @@ def _make_result(
 
 class BaselineLogisticVerifier:
     """
-    Lightweight baseline verifier.
+    Baseline verifier.
 
-    It can operate in two modes:
-
-    1. If fitted:
-       Uses TF-IDF + Logistic Regression.
-
-    2. If not fitted:
-       Uses deterministic claim/evidence rules.
-
-    This allows the verifier to work with the existing
-    ClaimTrace unit tests without requiring training first.
+    Modes:
+    1. TF-IDF + Logistic Regression when fitted.
+    2. Lightweight lexical rules when not fitted.
     """
 
     def __init__(self) -> None:
-
         self.is_fitted = False
         self.model = None
         self.vectorizer = None
-
-    # --------------------------------------------------------
-    # FIT
-    # --------------------------------------------------------
 
     def fit(
         self,
         texts: List[str],
         labels: List[str],
     ) -> "BaselineLogisticVerifier":
-        """Fit TF-IDF + Logistic Regression."""
+        """Train TF-IDF + Logistic Regression."""
 
         from sklearn.feature_extraction.text import (
             TfidfVectorizer,
         )
-        from sklearn.linear_model import LogisticRegression
+        from sklearn.linear_model import (
+            LogisticRegression,
+        )
 
         self.vectorizer = TfidfVectorizer(
             lowercase=True,
@@ -245,21 +257,12 @@ class BaselineLogisticVerifier:
 
         return self
 
-    # --------------------------------------------------------
-    # RULE-BASED PREDICTION
-    # --------------------------------------------------------
-
     def _rule_based_predict(
         self,
         claim: str,
-        evidence: List[str] | str,
+        evidence: Union[List[str], str],
     ) -> Dict[str, object]:
-        """
-        Perform deterministic verification using claim/evidence
-        relationships.
-
-        This is used when the baseline model has not been fitted.
-        """
+        """Lightweight fallback verification."""
 
         if isinstance(evidence, str):
             evidence_text = evidence
@@ -276,10 +279,7 @@ class BaselineLogisticVerifier:
                 1.0,
             )
 
-        claim_negated = _has_negation(
-            claim
-        )
-
+        claim_negated = _has_negation(claim)
         evidence_negated = _has_negation(
             evidence_text
         )
@@ -294,21 +294,6 @@ class BaselineLogisticVerifier:
             evidence_text,
         )
 
-        # ----------------------------------------------------
-        # RULE 1
-        #
-        # Claim is negative but evidence is positive.
-        #
-        # Example:
-        # "Michael Bay has not directed any action films."
-        #
-        # Evidence:
-        # "He is best known for directing high-budget action
-        # films including Armageddon."
-        #
-        # => REFUTED
-        # ----------------------------------------------------
-
         if (
             claim_negated
             and not evidence_negated
@@ -316,14 +301,8 @@ class BaselineLogisticVerifier:
         ):
             return _make_result(
                 LABEL_REFUTED,
-                0.98,
+                0.95,
             )
-
-        # ----------------------------------------------------
-        # RULE 2
-        #
-        # Strong direct evidence.
-        # ----------------------------------------------------
 
         if (
             not claim_negated
@@ -333,15 +312,8 @@ class BaselineLogisticVerifier:
         ):
             return _make_result(
                 LABEL_SUPPORTED,
-                0.95,
+                0.92,
             )
-
-        # ----------------------------------------------------
-        # RULE 3
-        #
-        # Both claim and evidence are negative and
-        # substantially overlap.
-        # ----------------------------------------------------
 
         if (
             claim_negated
@@ -351,82 +323,32 @@ class BaselineLogisticVerifier:
         ):
             return _make_result(
                 LABEL_SUPPORTED,
-                0.95,
-            )
-
-        # ----------------------------------------------------
-        # RULE 4
-        #
-        # Unrelated / insufficient evidence.
-        # ----------------------------------------------------
-
-        if shared < 2 or overlap < 0.50:
-            return _make_result(
-                LABEL_NEI,
                 0.90,
             )
 
-        # ----------------------------------------------------
-        # Fallback.
-        # ----------------------------------------------------
-
         return _make_result(
             LABEL_NEI,
-            0.70,
+            0.85,
         )
-
-    # --------------------------------------------------------
-    # PREDICT
-    # --------------------------------------------------------
 
     def predict(
         self,
         claim: str,
-        evidence: Optional[List[str] | str] = None,
+        evidence: Optional[
+            Union[List[str], str]
+        ] = None,
     ) -> Dict[str, object]:
-        """
-        Predict a verification label.
-
-        Supports:
-
-            predict(text)
-
-        and:
-
-            predict(claim, evidence)
-
-        If evidence is supplied and the model has not been
-        fitted, deterministic verification rules are used.
-        """
-
-        # ----------------------------------------------------
-        # CLAIM + EVIDENCE
-        # ----------------------------------------------------
+        """Predict verification label."""
 
         if evidence is not None:
-
-            # IMPORTANT:
-            # Do NOT require the baseline model to be fitted.
-            #
-            # The ClaimTrace tests instantiate the verifier
-            # directly and call predict(claim, evidence).
-
-            if not self.is_fitted:
-                return self._rule_based_predict(
-                    claim,
-                    evidence,
-                )
-
-            # If fitted, use the same deterministic safeguards
-            # before allowing the ML model to decide.
 
             rule_result = self._rule_based_predict(
                 claim,
                 evidence,
             )
 
-            # Strong deterministic cases should be returned
-            # directly.
+            if not self.is_fitted:
+                return rule_result
 
             if rule_result["label"] in {
                 LABEL_SUPPORTED,
@@ -434,7 +356,6 @@ class BaselineLogisticVerifier:
             }:
                 return rule_result
 
-            # Otherwise use the trained model.
             if isinstance(evidence, str):
                 evidence_text = evidence
             else:
@@ -447,9 +368,6 @@ class BaselineLogisticVerifier:
             text = f"{claim} {evidence_text}"
 
         else:
-            # ------------------------------------------------
-            # Single-text mode
-            # ------------------------------------------------
 
             if not self.is_fitted:
                 return _make_result(
@@ -459,17 +377,9 @@ class BaselineLogisticVerifier:
 
             text = claim
 
-        # ----------------------------------------------------
-        # TRAINED MODEL PREDICTION
-        # ----------------------------------------------------
+        X = self.vectorizer.transform([text])
 
-        X = self.vectorizer.transform(
-            [text]
-        )
-
-        prediction = self.model.predict(
-            X
-        )[0]
+        prediction = self.model.predict(X)[0]
 
         probabilities_array = (
             self.model.predict_proba(X)[0]
@@ -480,17 +390,14 @@ class BaselineLogisticVerifier:
             for label in ALL_LABELS
         }
 
-        for (
-            class_label,
-            probability,
-        ) in zip(
+        for class_label, probability in zip(
             self.model.classes_,
             probabilities_array,
         ):
             if class_label in probabilities:
-                probabilities[
-                    class_label
-                ] = float(probability)
+                probabilities[class_label] = float(
+                    probability
+                )
 
         confidence = float(
             max(probabilities.values())
@@ -513,8 +420,9 @@ class TransformerNLIVerifier:
     """
     Transformer-based Natural Language Inference verifier.
 
-    Default model:
-        typeform/distilbert-base-uncased-mnli
+    Entailment     -> SUPPORTED
+    Contradiction  -> REFUTED
+    Neutral        -> NEI
     """
 
     def __init__(
@@ -552,32 +460,28 @@ class TransformerNLIVerifier:
     # --------------------------------------------------------
 
     @staticmethod
-    def _map_label(
-        label: str,
-    ) -> str:
+    def _map_label(label: str) -> str:
+        """Map model labels to ClaimTrace verdict labels."""
 
-        normalized = str(
-            label
-        ).strip().upper()
+        normalized = str(label).strip().upper()
 
         mapping = {
-            "LABEL_0": LABEL_REFUTED,
+            "LABEL_0": LABEL_SUPPORTED,
             "LABEL_1": LABEL_NEI,
-            "LABEL_2": LABEL_SUPPORTED,
-
-            "CONTRADICTION": LABEL_REFUTED,
-            "REFUTED": LABEL_REFUTED,
-
-            "NEUTRAL": LABEL_NEI,
+            "LABEL_2": LABEL_REFUTED,
 
             "ENTAILMENT": LABEL_SUPPORTED,
+            "CONTRADICTION": LABEL_REFUTED,
+            "NEUTRAL": LABEL_NEI,
+
             "SUPPORTED": LABEL_SUPPORTED,
+            "REFUTED": LABEL_REFUTED,
+            "NEI": LABEL_NEI,
         }
 
-        if normalized in mapping:
-            return mapping[normalized]
+        return mapping.get(normalized, LABEL_NEI)
 
-        return LABEL_NEI
+
 
     # --------------------------------------------------------
     # SINGLE NLI PREDICTION
@@ -588,27 +492,20 @@ class TransformerNLIVerifier:
         claim: str,
         evidence: str,
     ) -> Dict[str, float]:
+        """
+        Run NLI on one evidence-claim pair.
 
-        result = self.pipeline(
-            evidence,
-            text_pair=claim,
-        )
+        Premise: evidence
+        Hypothesis: claim
+        """
 
-        if isinstance(result, list):
-
-            if not result:
-                raise RuntimeError(
-                    "NLI model returned no prediction."
-                )
-
-            result = result[0]
-
-        label = self._map_label(
-            result["label"]
-        )
-
-        score = float(
-            result["score"]
+        results = self.pipeline(
+            {
+                "text": evidence,
+                "text_pair": claim,
+            },
+            top_k=None,
+            truncation=True,
         )
 
         scores = {
@@ -617,9 +514,49 @@ class TransformerNLIVerifier:
             LABEL_NEI: 0.0,
         }
 
-        scores[label] = score
+        # Some pipeline versions may return
+        # nested lists.
+        if (
+            isinstance(results, list)
+            and results
+            and isinstance(results[0], list)
+        ):
+            results = results[0]
 
-        return scores
+        if not isinstance(results, list):
+            results = [results]
+
+        for result in results:
+
+            if not isinstance(result, dict):
+                continue
+
+            label = self._map_label(
+                result.get("label", "")
+            )
+
+            score = float(
+                result.get("score", 0.0)
+            )
+
+            scores[label] = max(
+                scores[label],
+                score,
+            )
+
+        total = sum(scores.values())
+
+        if total <= 0:
+            return {
+                LABEL_SUPPORTED: 0.0,
+                LABEL_REFUTED: 0.0,
+                LABEL_NEI: 1.0,
+            }
+
+        return {
+            label: score / total
+            for label, score in scores.items()
+        }
 
     # --------------------------------------------------------
     # CALIBRATION
@@ -631,79 +568,33 @@ class TransformerNLIVerifier:
         evidence: str,
         scores: Dict[str, float],
     ) -> Dict[str, float]:
+        """
+        Minimal calibration.
 
-        claim_negated = _has_negation(
-            claim
+        The Transformer remains the primary decision-maker.
+        """
+
+        total = sum(
+            float(scores.get(label, 0.0))
+            for label in ALL_LABELS
         )
 
-        evidence_negated = _has_negation(
-            evidence
-        )
-
-        overlap = _content_overlap(
-            claim,
-            evidence,
-        )
-
-        shared = _shared_content_count(
-            claim,
-            evidence,
-        )
-
-        # Explicit negation mismatch
-        if (
-            claim_negated
-            and not evidence_negated
-            and shared >= 2
-        ):
+        if total <= 0:
             return {
-                LABEL_SUPPORTED: 0.01,
-                LABEL_REFUTED: 0.98,
-                LABEL_NEI: 0.01,
+                LABEL_SUPPORTED: 0.0,
+                LABEL_REFUTED: 0.0,
+                LABEL_NEI: 1.0,
             }
 
-        # Both negative + strong overlap
-        if (
-            claim_negated
-            and evidence_negated
-            and overlap >= 0.50
-            and shared >= 3
-        ):
-            return {
-                LABEL_SUPPORTED: 0.92,
-                LABEL_REFUTED: 0.03,
-                LABEL_NEI: 0.05,
-            }
-
-        # Strong positive evidence
-        if (
-            not claim_negated
-            and not evidence_negated
-            and overlap >= 0.50
-            and shared >= 3
-        ):
-            return {
-                LABEL_SUPPORTED: 0.93,
-                LABEL_REFUTED: 0.02,
-                LABEL_NEI: 0.05,
-            }
-
-        # Very weak evidence
-        if (
-            not claim_negated
-            and not evidence_negated
-            and overlap < 0.50
-        ):
-            return {
-                LABEL_SUPPORTED: 0.05,
-                LABEL_REFUTED: 0.05,
-                LABEL_NEI: 0.90,
-            }
-
-        return scores
+        return {
+            label: float(
+                scores.get(label, 0.0)
+            ) / total
+            for label in ALL_LABELS
+        }
 
     # --------------------------------------------------------
-    # VERIFY PAIR
+    # VERIFY ONE PAIR
     # --------------------------------------------------------
 
     def verify_pair(
@@ -711,6 +602,7 @@ class TransformerNLIVerifier:
         claim: str,
         evidence: str,
     ) -> Dict[str, object]:
+        """Verify one claim-evidence pair."""
 
         if not str(claim).strip():
             return _make_result(
@@ -729,45 +621,48 @@ class TransformerNLIVerifier:
             evidence,
         )
 
-        calibrated_scores = self._calibrate(
+        probabilities = self._calibrate(
             claim,
             evidence,
             raw_scores,
         )
 
         label = max(
-            calibrated_scores,
-            key=calibrated_scores.get,
+            probabilities,
+            key=probabilities.get,
         )
 
         return {
             "label": label,
             "verdict": label,
             "confidence": float(
-                calibrated_scores[label]
+                probabilities[label]
             ),
-            "probabilities": calibrated_scores,
-            "scores": calibrated_scores,
+            "probabilities": probabilities,
+            "scores": probabilities,
         }
 
     # --------------------------------------------------------
-    # VERIFY MULTIPLE EVIDENCE
+    # VERIFY MULTIPLE EVIDENCE PASSAGES
     # --------------------------------------------------------
 
     def verify(
         self,
         claim: str,
-        evidence: List[str] | str,
+        evidence: Union[List[str], str],
     ) -> Dict[str, object]:
+        """
+        Verify using multiple evidence passages.
+
+        Each passage is independently classified.
+        Final probabilities are based on the average
+        across all evidence passages.
+        """
 
         if isinstance(evidence, str):
-            evidence_list = [
-                evidence
-            ]
+            evidence_list = [evidence]
         else:
-            evidence_list = list(
-                evidence
-            )
+            evidence_list = list(evidence)
 
         evidence_list = [
             str(item).strip()
@@ -816,30 +711,17 @@ class TransformerNLIVerifier:
             ]
 
             for label in ALL_LABELS:
-
-                aggregated_scores[label] = max(
-                    aggregated_scores[label],
-                    float(
-                        probabilities.get(
-                            label,
-                            0.0,
-                        )
-                    ),
+                aggregated_scores[label] += float(
+                    probabilities.get(label, 0.0)
                 )
 
-        total = sum(
-            aggregated_scores.values()
-        )
+        evidence_count = len(evidence_results)
 
-        if total > 0:
-
-            aggregated_scores = {
-                label: score / total
-                for (
-                    label,
-                    score,
-                ) in aggregated_scores.items()
-            }
+        aggregated_scores = {
+            label: score / evidence_count
+            for label, score
+            in aggregated_scores.items()
+        }
 
         final_label = max(
             aggregated_scores,
@@ -850,25 +732,19 @@ class TransformerNLIVerifier:
             "label": final_label,
             "verdict": final_label,
             "confidence": float(
-                aggregated_scores[
-                    final_label
-                ]
+                aggregated_scores[final_label]
             ),
             "probabilities": aggregated_scores,
             "scores": aggregated_scores,
             "evidence_results": evidence_results,
         }
 
-    # --------------------------------------------------------
-    # PREDICT
-    # --------------------------------------------------------
-
     def predict(
         self,
         claim: str,
-        evidence: List[str] | str,
+        evidence: Union[List[str], str],
     ) -> Dict[str, object]:
-        """Compatibility alias for verify()."""
+        """Compatibility alias."""
 
         return self.verify(
             claim,
@@ -885,6 +761,7 @@ def create_verifier(
         "typeform/distilbert-base-uncased-mnli"
     ),
 ) -> TransformerNLIVerifier:
+    """Create the default NLI verifier."""
 
     return TransformerNLIVerifier(
         model_name=model_name
