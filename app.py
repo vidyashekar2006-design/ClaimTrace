@@ -11,14 +11,17 @@ import html
 import json
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
 
 import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env")
 sys.path.insert(0, str(ROOT))
 
-from src.pipeline import get_pipeline
+from src.web_verification_pipeline import verify_web_claim
+from src.claim_decomposer import decompose_claim
 from src.verification import LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI
 
 st.set_page_config(
@@ -380,14 +383,6 @@ st.markdown(
 )
 
 
-@st.cache_resource
-def load_cached_pipeline():
-    """Initialize and cache the ClaimTrace pipeline."""
-    return get_pipeline()
-
-
-pipeline = load_cached_pipeline()
-
 ARTIFACTS = ROOT / "artifacts"
 METRICS_PATH = ARTIFACTS / "metrics_summary.json"
 EVAL_CSV_PATH = ARTIFACTS / "eval_results.csv"
@@ -494,7 +489,7 @@ with st.sidebar:
             "semantic": "Semantic · Meaning similarity",
         }[value],
         index=0,
-        help="Choose how ClaimTrace searches its evidence corpus.",
+        help="Choose how ClaimTrace ranks passages retrieved from live web sources.",
     )
 
     top_k = st.slider(
@@ -504,20 +499,15 @@ with st.sidebar:
         value=5,
     )
 
-    use_baseline = st.toggle(
-        "Use baseline classifier",
-        value=False,
-        help="Compare the feature baseline with the neural NLI verifier.",
-    )
+    st.caption("Verifier: DeBERTa-v3 MNLI · FEVER · ANLI")
 
     st.markdown("---")
     st.markdown(
-        '<div class="eyebrow">Corpus snapshot</div>',
+        '<div class="eyebrow">Live evidence retrieval</div>',
         unsafe_allow_html=True,
     )
-    st.metric("Indexed sentences", len(pipeline.sentences))
-    st.caption("Current corpus: a small sample built from 7 Wikipedia articles.")
-    st.caption("Results depend on the evidence available in this corpus.")
+    st.caption("Searches accessible public web sources for each submitted claim.")
+    st.caption("Coverage and webpage extraction vary by source.")
 
     metrics = load_metrics()
     methods = normalize_method_metrics(metrics.get("methods", {}))
@@ -585,16 +575,16 @@ if submitted:
     if not claim_text.strip():
         st.warning("Please enter a claim before starting verification.")
     else:
-        with st.spinner("Searching the evidence corpus and checking the claim…"):
+        with st.spinner("Searching live web sources and analysing evidence..."):
             try:
-                result = pipeline.verify_claim(
+                result = verify_web_claim(
                     claim=claim_text.strip(),
-                    retrieval_method=retrieval_method,
                     top_k=top_k,
-                    use_baseline=use_baseline,
+                    retrieval_method=retrieval_method,
                 )
                 st.session_state["claimtrace_last_claim"] = claim_text.strip()
                 st.session_state["claimtrace_last_result"] = result
+                st.session_state["claimtrace_last_method"] = retrieval_method
             except Exception as exc:
                 st.session_state["claimtrace_last_claim"] = claim_text.strip()
                 st.session_state["claimtrace_last_result"] = {
@@ -604,21 +594,23 @@ if submitted:
 
 result = st.session_state.get("claimtrace_last_result")
 last_claim = st.session_state.get("claimtrace_last_claim", "")
+last_method = st.session_state.get("claimtrace_last_method", retrieval_method)
 
 if result:
     if result.get("status") == "error":
         st.error(f"Verification failed: {result.get('error', 'Unknown error')}")
     else:
-        verdict = result.get("verdict", LABEL_NEI)
+        verdict = result.get("label", result.get("verdict", LABEL_NEI))
+        confidence = float(result.get("confidence", 0.0) or 0.0)
+        evidence = result.get("evidence", []) or []
+        evidence_verification = result.get("evidence_verification", []) or []
+        aggregation = result.get("aggregation", {}) or {}
 
-        try:
-            confidence = float(result.get("confidence", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            confidence = 0.0
-
-        probabilities = result.get("probabilities", {}) or {}
-        evidence = result.get("retrieved_evidence", []) or []
-        latencies = result.get("latencies", {}) or {}
+        probabilities = {
+            LABEL_SUPPORTED: float(aggregation.get("support_score", 0.0) or 0.0),
+            LABEL_REFUTED: float(aggregation.get("refute_score", 0.0) or 0.0),
+            LABEL_NEI: float(aggregation.get("nei_score", 0.0) or 0.0),
+        }
 
         verdict_title, verdict_description = VERDICT_DETAILS.get(
             verdict,
@@ -633,7 +625,7 @@ if result:
 
         st.markdown('<hr class="eyebrow-rule">', unsafe_allow_html=True)
         st.markdown(
-            '<div class="eyebrow">Verification report</div>',
+            '<div class="eyebrow">Live verification report</div>',
             unsafe_allow_html=True,
         )
         st.markdown(
@@ -641,6 +633,20 @@ if result:
             unsafe_allow_html=True,
         )
 
+        decomposition = result.get("decomposition") or decompose_claim(last_claim)
+        subclaim_results = result.get("subclaim_results", []) or []
+        with st.expander("Claim decomposition · inspect independently checkable parts", expanded=True):
+            if decomposition.get("is_compound"):
+                st.caption("ClaimTrace identified separate clauses and verified each one independently.")
+            else:
+                st.caption("No unambiguous compound-clause boundary was found. The original claim is kept intact.")
+            for part in decomposition.get("subclaims", []):
+                matching = next((x for x in subclaim_results if x.get("id") == part.get("id")), {})
+                part_label = matching.get("display_verdict", "Pending / not separately reported")
+                st.markdown(f"**{part.get('id', 'CLAIM')}** — {html.escape(part.get('text', ''))}")
+                if matching:
+                    st.caption(f"Subclaim verdict: {part_label} · Model score: {float(matching.get('confidence', 0.0) or 0.0):.1%}")
+            st.caption("Decomposition is conservative and rule-based; ambiguous clauses are left together rather than guessed.")
         st.markdown(
             f"""
             <div class="verdict {verdict_css}">
@@ -651,32 +657,18 @@ if result:
             """,
             unsafe_allow_html=True,
         )
-
         st.caption(
             f"Model confidence: {confidence:.1%}. This is the model's confidence "
-            "in its prediction, not a guarantee that the claim is true."
+            "in its prediction, not a calibrated probability that the claim is true."
         )
 
         a, b, c, d = st.columns(4)
-        a.metric("Retrieval method", retrieval_method.upper())
-        a.metric("Evidence returned", len(evidence))
-        b.metric("Model", "Baseline" if use_baseline else "Neural NLI")
-
-        try:
-            retrieval_ms = float(latencies.get("retrieval_seconds", 0) or 0) * 1000
-        except (TypeError, ValueError):
-            retrieval_ms = 0.0
-
-        try:
-            total_ms = float(latencies.get("total_seconds", 0) or 0) * 1000
-        except (TypeError, ValueError):
-            total_ms = 0.0
-
-        c.metric("Retrieval time", f"{retrieval_ms:.1f} ms")
-        d.metric("Total time", f"{total_ms:.1f} ms")
+        a.metric("Retrieval method", last_method.upper())
+        b.metric("Evidence passages", result.get("total_evidence", len(evidence)))
+        c.metric("Verified passages", result.get("verified_evidence", len(evidence_verification)))
+        d.metric("Unique source domains", aggregation.get("unique_domains", "—"))
 
         st.markdown('<hr class="eyebrow-rule">', unsafe_allow_html=True)
-
         left, right = st.columns([1.05, 1.3], gap="large")
 
         with left:
@@ -685,25 +677,35 @@ if result:
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<div class="section-note">Predicted probability for each possible label.</div>',
+                '<div class="section-note">Aggregated NLI scores across retrieved evidence.</div>',
                 unsafe_allow_html=True,
             )
-
-            prob_df = pd.DataFrame(
-                {
-                    "Class": [LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI],
-                    "Probability": [
-                        float(probabilities.get(LABEL_SUPPORTED, 0.0) or 0.0),
-                        float(probabilities.get(LABEL_REFUTED, 0.0) or 0.0),
-                        float(probabilities.get(LABEL_NEI, 0.0) or 0.0),
-                    ],
-                }
-            ).set_index("Class")
-
-            st.bar_chart(prob_df, horizontal=True, x="Probability")
+            if decomposition.get("is_compound") and subclaim_results:
+                st.caption("Each component has its own evidence retrieval and NLI assessment. The overall verdict follows the conservative all-components policy.")
+                subclaim_frame = pd.DataFrame([
+                    {
+                        "Subclaim": item.get("id", ""),
+                        "Verdict": item.get("display_verdict", "NOT ENOUGH INFO"),
+                        "Model score": float(item.get("confidence", 0.0) or 0.0),
+                    }
+                    for item in subclaim_results
+                ])
+                st.dataframe(subclaim_frame, hide_index=True, use_container_width=True)
+            else:
+                prob_df = pd.DataFrame(
+                    {
+                        "Class": [LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI],
+                        "Score": [
+                            probabilities[LABEL_SUPPORTED],
+                            probabilities[LABEL_REFUTED],
+                            probabilities[LABEL_NEI],
+                        ],
+                    }
+                ).set_index("Class")
+                st.bar_chart(prob_df, horizontal=True, x="Score")
+            st.caption("Verifier: MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli")
             st.caption(
-                f"Verifier reported: "
-                f"{result.get('model_type', 'Model information unavailable')}"
+                f"Aggregation status: {aggregation.get('status', 'Not reported')}"
             )
 
         with right:
@@ -712,58 +714,71 @@ if result:
                 unsafe_allow_html=True,
             )
             st.markdown(
-                '<div class="section-note">Retrieved corpus passages used during verification.</div>',
+                '<div class="section-note">Live web passages analysed by the verifier.</div>',
                 unsafe_allow_html=True,
             )
 
-            if not evidence:
-                st.warning("No evidence sentences were retrieved from the current corpus.")
+            if result.get("subclaim_reports"):
+                for subreport in result.get("subclaim_reports", []):
+                    with st.expander(f"{subreport.get('id', 'Subclaim')} · {subreport.get('claim', '')}"):
+                        nested = subreport.get("report", {}) or {}
+                        nested_items = nested.get("evidence_verification", []) or []
+                        if not nested_items:
+                            st.warning("No evidence passages were successfully verified for this component.")
+                        for index, item in enumerate(nested_items, start=1):
+                            st.markdown(f"**{index}. {html.escape(str(item.get('title') or 'Web source'))}**")
+                            st.write(str(item.get("evidence") or ""))
+                            if str(item.get("url") or "").startswith(("https://", "http://")):
+                                st.markdown(f"[Open original source]({item.get('url')})")
+            elif not evidence_verification:
+                st.warning("No evidence passages were successfully verified.")
             else:
-                for index, item in enumerate(evidence, start=1):
-                    doc_id = html.escape(str(item.get("doc_id", "Unknown")))
-                    line_num = html.escape(str(item.get("line_num", "—")))
-                    text = html.escape(str(item.get("text", "")))
-
-                    try:
-                        score = float(item.get("score", 0.0) or 0.0)
-                    except (TypeError, ValueError):
-                        score = 0.0
-
-                    try:
-                        bm25_score = float(item.get("bm25_score", 0.0) or 0.0)
-                    except (TypeError, ValueError):
-                        bm25_score = 0.0
-
-                    try:
-                        semantic_score = float(item.get("semantic_score", 0.0) or 0.0)
-                    except (TypeError, ValueError):
-                        semantic_score = 0.0
+                for index, item in enumerate(evidence_verification, start=1):
+                    title = str(item.get("title") or f"Web source {index}")
+                    url = str(item.get("url") or "")
+                    source = str(item.get("source") or "")
+                    passage = str(item.get("evidence") or "")
+                    label = str(item.get("label") or LABEL_NEI)
+                    score = float(item.get("retrieval_score", 0.0) or 0.0)
+                    item_confidence = float(item.get("confidence", 0.0) or 0.0)
 
                     st.markdown(
                         f"""
                         <div class="evidence-shell">
                           <div class="evidence-top">
                             <span class="evidence-source">
-                              EVIDENCE {index:02d} · {doc_id} · LINE {line_num}
+                              EVIDENCE {index:02d} · {html.escape(source or title)}
                             </span>
-                            <span class="score-pill">Score {score:.4f}</span>
+                            <span class="score-pill">{html.escape(label)} · {item_confidence:.1%}</span>
                           </div>
-                          <div class="evidence-quote">“{text}”</div>
+                          <div style="font-weight:600;margin:.45rem 0">
+                            {html.escape(title)}
+                          </div>
+                          <div class="evidence-quote">{html.escape(passage)}</div>
                           <div class="small-label" style="margin-top:.8rem">
-                            BM25 {bm25_score:.3f} &nbsp; / &nbsp;
-                            Semantic {semantic_score:.3f}
+                            Retrieval relevance score: {score:.4f}
                           </div>
                         </div>
                         """,
                         unsafe_allow_html=True,
                     )
+                    if url.startswith(("https://", "http://")):
+                        st.markdown(f"[Open original source]({url})")
+
+        errors = result.get("errors", []) or []
+        if errors:
+            with st.expander("Investigation warnings"):
+                for error in errors:
+                    st.write(str(error))
 
         st.info(
-            "Scope note: ClaimTrace can only retrieve evidence present in its current "
-            "sample corpus. A missing passage does not mean a claim is false, and a "
-            "predicted verdict should be checked against its sources."
+            "Scope note: ClaimTrace searches accessible public web sources and "
+            "analyses the evidence it can retrieve. Search coverage, source quality "
+            "and webpage extraction vary. Missing evidence does not prove a claim "
+            "false. Model predictions should be independently checked against "
+            "the original sources."
         )
-        
+
 # ---------- Research workspace ----------
 st.markdown('<hr class="eyebrow-rule">', unsafe_allow_html=True)
 st.markdown(
@@ -780,7 +795,7 @@ st.markdown(
 )
 
 tab_method, tab_eval, tab_corpus = st.tabs(
-    ["Methodology", "Evaluation results", "Corpus browser"]
+    ["Methodology", "Evaluation results", "Live evidence browser"]
 )
 
 with tab_method:
@@ -790,7 +805,7 @@ with tab_method:
         """
         **01 — Evidence retrieval**
 
-        - **BM25** ranks passages using keyword overlap.
+        - **BM25** ranks live-web passages using keyword overlap.
         - **Semantic retrieval** ranks passages by similarity in meaning.
         - **Hybrid retrieval** combines lexical and semantic ranking signals.
 
@@ -914,49 +929,50 @@ with tab_eval:
 
 
 with tab_corpus:
-    st.markdown("#### Indexed evidence sentences")
-    st.caption(
-        f"{len(pipeline.sentences):,} sentences currently available to the retriever."
-    )
+    st.markdown("#### Sources from the latest investigation")
+    latest_result = st.session_state.get("claimtrace_last_result", {})
+    latest_sources = latest_result.get("evidence_verification", []) if isinstance(latest_result, dict) else []
 
-    try:
-        corpus_df = pd.DataFrame(
-            [sentence.to_dict() for sentence in pipeline.sentences]
+    if not latest_sources:
+        st.info("Submit a claim to populate this browser with its retrieved web evidence.")
+    else:
+        source_rows = []
+        for item in latest_sources:
+            source_rows.append({
+                "Title": item.get("title", "Untitled source"),
+                "Source": item.get("source", ""),
+                "Verdict": item.get("label", LABEL_NEI),
+                "NLI confidence": item.get("confidence", 0.0),
+                "URL": item.get("url", ""),
+                "Evidence": item.get("evidence", ""),
+            })
+
+        sources_df = pd.DataFrame(source_rows)
+        filter_text = st.text_input(
+            "Filter sources or evidence",
+            placeholder="Search titles, domains or passage text...",
+            key="live_evidence_filter",
         )
 
-        search_text = st.text_input(
-            "Filter corpus text",
-            placeholder="Search for a word or phrase…",
-        )
-
-        if search_text.strip() and not corpus_df.empty:
-            text_columns = [
-                column
-                for column in ("text", "doc_id")
-                if column in corpus_df.columns
-            ]
-
-            mask = pd.Series(False, index=corpus_df.index)
-
-            for column in text_columns:
-                mask = mask | corpus_df[column].astype(str).str.contains(
-                    search_text.strip(),
-                    case=False,
-                    na=False,
-                    regex=False,
+        if filter_text.strip():
+            searchable = sources_df.astype(str).apply(
+                lambda column: column.str.contains(
+                    filter_text.strip(), case=False, regex=False, na=False
                 )
-
-            corpus_df = corpus_df[mask]
+            ).any(axis=1)
+            sources_df = sources_df[searchable]
 
         st.dataframe(
-            corpus_df,
+            sources_df,
             use_container_width=True,
             hide_index=True,
+            column_config={
+                "URL": st.column_config.LinkColumn("Source link"),
+                "NLI confidence": st.column_config.NumberColumn(
+                    "NLI confidence", format="%.1%%"
+                ),
+            },
         )
-
-    except Exception as exc:
-        st.error(f"Could not display the corpus: {exc}")
-
 
 st.markdown(
     '<div class="footer-note">CLAIMTRACE · Evidence-driven claim verification · '
