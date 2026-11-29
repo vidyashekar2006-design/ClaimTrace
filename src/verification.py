@@ -652,11 +652,10 @@ class TransformerNLIVerifier:
         evidence: Union[List[str], str],
     ) -> Dict[str, object]:
         """
-        Verify using multiple evidence passages.
+        Verify a claim using relevance-aware evidence aggregation.
 
-        Each passage is independently classified.
-        Final probabilities are based on the average
-        across all evidence passages.
+        All passages remain available for explainability, but only
+        sufficiently relevant passages influence the final verdict.
         """
 
         if isinstance(evidence, str):
@@ -670,33 +669,34 @@ class TransformerNLIVerifier:
             if str(item).strip()
         ]
 
-        if not str(claim).strip():
-            return _make_result(
-                LABEL_NEI,
-                1.0,
-            )
+        if not str(claim).strip() or not evidence_list:
+            result = _make_result(LABEL_NEI, 1.0)
+            result["evidence_results"] = []
+            return result
 
-        if not evidence_list:
-            return _make_result(
-                LABEL_NEI,
-                1.0,
-            )
-
+        relevance_threshold = 0.50
         evidence_results = []
 
         for evidence_text in evidence_list:
+            result = self.verify_pair(claim, evidence_text)
+            relevance = _content_overlap(claim, evidence_text)
 
-            result = self.verify_pair(
-                claim,
-                evidence_text,
-            )
+            evidence_results.append({
+                "evidence": evidence_text,
+                "relevance": float(relevance),
+                **result,
+            })
 
-            evidence_results.append(
-                {
-                    "evidence": evidence_text,
-                    **result,
-                }
-            )
+        relevant_results = [
+            item
+            for item in evidence_results
+            if item["relevance"] >= relevance_threshold
+        ]
+
+        if not relevant_results:
+            result = _make_result(LABEL_NEI, 1.0)
+            result["evidence_results"] = evidence_results
+            return result
 
         aggregated_scores = {
             LABEL_SUPPORTED: 0.0,
@@ -704,23 +704,27 @@ class TransformerNLIVerifier:
             LABEL_NEI: 0.0,
         }
 
-        for result in evidence_results:
+        total_weight = 0.0
 
-            probabilities = result[
-                "probabilities"
-            ]
+        for item in relevant_results:
+            weight = float(item["relevance"])
+            probabilities = item["probabilities"]
 
             for label in ALL_LABELS:
-                aggregated_scores[label] += float(
-                    probabilities.get(label, 0.0)
+                aggregated_scores[label] += (
+                    float(probabilities.get(label, 0.0)) * weight
                 )
 
-        evidence_count = len(evidence_results)
+            total_weight += weight
+
+        if total_weight <= 0:
+            result = _make_result(LABEL_NEI, 1.0)
+            result["evidence_results"] = evidence_results
+            return result
 
         aggregated_scores = {
-            label: score / evidence_count
-            for label, score
-            in aggregated_scores.items()
+            label: score / total_weight
+            for label, score in aggregated_scores.items()
         }
 
         final_label = max(
@@ -731,9 +735,7 @@ class TransformerNLIVerifier:
         return {
             "label": final_label,
             "verdict": final_label,
-            "confidence": float(
-                aggregated_scores[final_label]
-            ),
+            "confidence": float(aggregated_scores[final_label]),
             "probabilities": aggregated_scores,
             "scores": aggregated_scores,
             "evidence_results": evidence_results,

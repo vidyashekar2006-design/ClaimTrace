@@ -29,6 +29,21 @@ from src.verification import (
 )
 
 from src.web_evidence_pipeline import retrieve_web_evidence
+from src.claim_decomposer import decompose_claim
+
+
+_SHARED_VERIFIER = None
+
+
+def _get_shared_verifier():
+    """Load the NLI model once per Python process and reuse it."""
+    global _SHARED_VERIFIER
+    if _SHARED_VERIFIER is None:
+        _SHARED_VERIFIER = TransformerNLIVerifier(
+            model_name="MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
+        )
+    return _SHARED_VERIFIER
+
 
 
 # ---------------------------------------------------------
@@ -247,7 +262,7 @@ def select_final_verdict(
 # WEB CLAIM VERIFICATION
 # ---------------------------------------------------------
 
-def verify_web_claim(
+def _verify_single_claim(
     claim: str,
     top_k: int = 5,
     search_limit: int = 5,
@@ -347,10 +362,7 @@ def verify_web_claim(
     print("\nLoading the NLI verification model...")
 
     try:
-
-        verifier = TransformerNLIVerifier(
-    model_name="MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
-)
+        verifier = _get_shared_verifier()
 
     except Exception as error:
 
@@ -558,6 +570,134 @@ def verify_web_claim(
     print("\n" + "=" * 55)
 
     return report
+
+
+# ---------------------------------------------------------
+# CLAIM DECOMPOSITION + MULTI-SUBCLAIM VERIFICATION
+# ---------------------------------------------------------
+
+def verify_web_claim(
+    claim: str,
+    top_k: int = 5,
+    search_limit: int = 5,
+    max_documents: int = 8,
+    retrieval_method: str = "hybrid",
+) -> dict[str, Any]:
+    """
+    Decompose clearly compound claims and verify each subclaim separately.
+
+    Compound-claim policy:
+    - REFUTED if at least one subclaim is refuted.
+    - SUPPORTED only if every subclaim is supported.
+    - NOT ENOUGH INFO otherwise.
+
+    This reflects conjunction semantics: every component must hold for
+    the entire compound statement to be supported.
+    """
+    decomposition = decompose_claim(claim)
+    subclaims = decomposition["subclaims"]
+
+    if not subclaims:
+        return _verify_single_claim(
+            claim, top_k, search_limit, max_documents, retrieval_method
+        )
+
+    if len(subclaims) == 1:
+        report = _verify_single_claim(
+            subclaims[0]["text"],
+            top_k=top_k,
+            search_limit=search_limit,
+            max_documents=max_documents,
+            retrieval_method=retrieval_method,
+        )
+        report["decomposition"] = decomposition
+        report["subclaim_results"] = [{
+            **subclaims[0],
+            "label": report.get("label", LABEL_NEI),
+            "display_verdict": report.get("display_verdict", "NOT ENOUGH INFO"),
+            "confidence": report.get("confidence", 0.0),
+            "total_evidence": report.get("total_evidence", 0),
+            "verified_evidence": report.get("verified_evidence", 0),
+        }]
+        report["claim"] = claim.strip()
+        return report
+
+    reports = []
+    full_reports = []
+    errors = []
+    for item in subclaims:
+        subreport = _verify_single_claim(
+            item["text"],
+            top_k=top_k,
+            search_limit=search_limit,
+            max_documents=max_documents,
+            retrieval_method=retrieval_method,
+        )
+        full_reports.append(subreport)
+        reports.append({
+            **item,
+            "label": subreport.get("label", LABEL_NEI),
+            "display_verdict": subreport.get("display_verdict", "NOT ENOUGH INFO"),
+            "confidence": subreport.get("confidence", 0.0),
+            "total_evidence": subreport.get("total_evidence", 0),
+            "verified_evidence": subreport.get("verified_evidence", 0),
+            "aggregation_status": (subreport.get("aggregation") or {}).get("status", "unknown"),
+        })
+        errors.extend(subreport.get("errors", []) or [])
+
+    labels = [item["label"] for item in reports]
+    if LABEL_REFUTED in labels:
+        overall = LABEL_REFUTED
+        reason = "At least one component was predicted to be refuted."
+    elif all(label == LABEL_SUPPORTED for label in labels):
+        overall = LABEL_SUPPORTED
+        reason = "Every decomposed component was predicted to be supported."
+    else:
+        overall = LABEL_NEI
+        reason = "At least one component remains uncertain; the full compound claim is not established."
+
+    # Keep subclaim evidence in its own report to avoid incorrectly
+    # aggregating evidence for different propositions against one claim.
+    combined_confidence = (
+        sum(float(item["confidence"] or 0.0) for item in reports) / len(reports)
+    )
+    compound_domains = set()
+    for subreport in full_reports:
+        for evidence_item in subreport.get("evidence_verification", []) or []:
+            domain = urlparse(str(evidence_item.get("url") or "")).netloc.lower()
+            if domain.startswith("www."):
+                domain = domain[4:]
+            if domain:
+                compound_domains.add(domain)
+
+    return {
+        "claim": claim.strip(),
+        "label": overall,
+        "verdict": overall,
+        "display_verdict": display_verdict(overall),
+        "confidence": combined_confidence,
+        "evidence": [],
+        "evidence_verification": [],
+        "aggregation": {
+            "status": "compound_claim_conservative_policy",
+            "reason": reason,
+            "subclaim_count": len(reports),
+            "unique_domains": len(compound_domains),
+            "support_score": 0.0,
+            "refute_score": 0.0,
+            "nei_score": 0.0,
+        },
+        "total_evidence": sum(item["total_evidence"] for item in reports),
+        "verified_evidence": sum(item["verified_evidence"] for item in reports),
+        "errors": errors,
+        "retrieval_method": retrieval_method,
+        "decomposition": decomposition,
+        "subclaim_results": reports,
+        "subclaim_reports": [
+            {"id": item["id"], "claim": item["text"], "report": report}
+            for item, report in zip(subclaims, full_reports)
+        ],
+    }
 
 
 # ---------------------------------------------------------

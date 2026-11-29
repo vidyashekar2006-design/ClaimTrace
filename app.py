@@ -11,14 +11,17 @@ import html
 import json
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
 
 import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env")
 sys.path.insert(0, str(ROOT))
 
 from src.web_verification_pipeline import verify_web_claim
+from src.claim_decomposer import decompose_claim
 from src.verification import LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI
 
 st.set_page_config(
@@ -629,6 +632,21 @@ if result:
             f'<div class="section-heading">{html.escape(last_claim)}</div>',
             unsafe_allow_html=True,
         )
+
+        decomposition = result.get("decomposition") or decompose_claim(last_claim)
+        subclaim_results = result.get("subclaim_results", []) or []
+        with st.expander("Claim decomposition · inspect independently checkable parts", expanded=True):
+            if decomposition.get("is_compound"):
+                st.caption("ClaimTrace identified separate clauses and verified each one independently.")
+            else:
+                st.caption("No unambiguous compound-clause boundary was found. The original claim is kept intact.")
+            for part in decomposition.get("subclaims", []):
+                matching = next((x for x in subclaim_results if x.get("id") == part.get("id")), {})
+                part_label = matching.get("display_verdict", "Pending / not separately reported")
+                st.markdown(f"**{part.get('id', 'CLAIM')}** — {html.escape(part.get('text', ''))}")
+                if matching:
+                    st.caption(f"Subclaim verdict: {part_label} · Model score: {float(matching.get('confidence', 0.0) or 0.0):.1%}")
+            st.caption("Decomposition is conservative and rule-based; ambiguous clauses are left together rather than guessed.")
         st.markdown(
             f"""
             <div class="verdict {verdict_css}">
@@ -646,7 +664,7 @@ if result:
 
         a, b, c, d = st.columns(4)
         a.metric("Retrieval method", last_method.upper())
-        b.metric("Evidence passages", len(evidence))
+        b.metric("Evidence passages", result.get("total_evidence", len(evidence)))
         c.metric("Verified passages", result.get("verified_evidence", len(evidence_verification)))
         d.metric("Unique source domains", aggregation.get("unique_domains", "—"))
 
@@ -662,17 +680,29 @@ if result:
                 '<div class="section-note">Aggregated NLI scores across retrieved evidence.</div>',
                 unsafe_allow_html=True,
             )
-            prob_df = pd.DataFrame(
-                {
-                    "Class": [LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI],
-                    "Score": [
-                        probabilities[LABEL_SUPPORTED],
-                        probabilities[LABEL_REFUTED],
-                        probabilities[LABEL_NEI],
-                    ],
-                }
-            ).set_index("Class")
-            st.bar_chart(prob_df, horizontal=True, x="Score")
+            if decomposition.get("is_compound") and subclaim_results:
+                st.caption("Each component has its own evidence retrieval and NLI assessment. The overall verdict follows the conservative all-components policy.")
+                subclaim_frame = pd.DataFrame([
+                    {
+                        "Subclaim": item.get("id", ""),
+                        "Verdict": item.get("display_verdict", "NOT ENOUGH INFO"),
+                        "Model score": float(item.get("confidence", 0.0) or 0.0),
+                    }
+                    for item in subclaim_results
+                ])
+                st.dataframe(subclaim_frame, hide_index=True, use_container_width=True)
+            else:
+                prob_df = pd.DataFrame(
+                    {
+                        "Class": [LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI],
+                        "Score": [
+                            probabilities[LABEL_SUPPORTED],
+                            probabilities[LABEL_REFUTED],
+                            probabilities[LABEL_NEI],
+                        ],
+                    }
+                ).set_index("Class")
+                st.bar_chart(prob_df, horizontal=True, x="Score")
             st.caption("Verifier: MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli")
             st.caption(
                 f"Aggregation status: {aggregation.get('status', 'Not reported')}"
@@ -688,7 +718,19 @@ if result:
                 unsafe_allow_html=True,
             )
 
-            if not evidence_verification:
+            if result.get("subclaim_reports"):
+                for subreport in result.get("subclaim_reports", []):
+                    with st.expander(f"{subreport.get('id', 'Subclaim')} · {subreport.get('claim', '')}"):
+                        nested = subreport.get("report", {}) or {}
+                        nested_items = nested.get("evidence_verification", []) or []
+                        if not nested_items:
+                            st.warning("No evidence passages were successfully verified for this component.")
+                        for index, item in enumerate(nested_items, start=1):
+                            st.markdown(f"**{index}. {html.escape(str(item.get('title') or 'Web source'))}**")
+                            st.write(str(item.get("evidence") or ""))
+                            if str(item.get("url") or "").startswith(("https://", "http://")):
+                                st.markdown(f"[Open original source]({item.get('url')})")
+            elif not evidence_verification:
                 st.warning("No evidence passages were successfully verified.")
             else:
                 for index, item in enumerate(evidence_verification, start=1):

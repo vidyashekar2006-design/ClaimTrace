@@ -376,11 +376,23 @@ class ClaimTracePipeline:
             else self.nli_verifier
         )
 
-        evidence_texts = [
-            item.get("text", "")
-            for item in retrieved_evidence
-            if item.get("text")
-        ]
+        evidence_texts = []
+
+        for item in retrieved_evidence:
+            text = str(item.get("text", "")).strip()
+
+            if not text:
+                continue
+
+            # Restore document-title context for NLI inference.
+            # Keep retrieved_evidence unchanged for source traceability.
+            if not use_baseline:
+                doc_id = str(item.get("doc_id", "")).replace("_", " ").strip()
+
+                if doc_id and not text.casefold().startswith(doc_id.casefold()):
+                    text = f"{doc_id}. {text}"
+
+            evidence_texts.append(text)
 
         inference_start = time.perf_counter()
 
