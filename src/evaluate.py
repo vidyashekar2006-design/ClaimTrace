@@ -14,6 +14,7 @@ Provides:
 
 import json
 import os
+import unicodedata
 from datetime import datetime, timezone
 
 import numpy as np
@@ -40,9 +41,7 @@ LABELS = [
 
 
 def _normalise_label(label):
-    """
-    Convert common FEVER label names into ClaimTrace labels.
-    """
+    """Convert common FEVER label names into ClaimTrace labels."""
     if label is None:
         return LABEL_NEI
 
@@ -76,12 +75,7 @@ def _normalise_label(label):
 
 
 def compute_classification_metrics(y_true, y_pred):
-    """
-    Compute accuracy, macro precision, recall, F1,
-    and confusion matrix.
-
-    Returns a dictionary suitable for JSON serialization.
-    """
+    """Compute accuracy, macro precision, recall, F1 and confusion matrix."""
     if not y_true or not y_pred:
         return {
             "accuracy": 0.0,
@@ -102,34 +96,21 @@ def compute_classification_metrics(y_true, y_pred):
     accuracy = accuracy_score(y_true, y_pred)
 
     macro_precision = precision_score(
-        y_true,
-        y_pred,
-        labels=LABELS,
-        average="macro",
-        zero_division=0,
+        y_true, y_pred, labels=LABELS,
+        average="macro", zero_division=0,
     )
 
     macro_recall = recall_score(
-        y_true,
-        y_pred,
-        labels=LABELS,
-        average="macro",
-        zero_division=0,
+        y_true, y_pred, labels=LABELS,
+        average="macro", zero_division=0,
     )
 
     macro_f1 = f1_score(
-        y_true,
-        y_pred,
-        labels=LABELS,
-        average="macro",
-        zero_division=0,
+        y_true, y_pred, labels=LABELS,
+        average="macro", zero_division=0,
     )
 
-    cm = confusion_matrix(
-        y_true,
-        y_pred,
-        labels=LABELS,
-    )
+    cm = confusion_matrix(y_true, y_pred, labels=LABELS)
 
     return {
         "accuracy": float(accuracy),
@@ -142,29 +123,20 @@ def compute_classification_metrics(y_true, y_pred):
 
 
 def _load_jsonl_dataset(dataset_path):
-    """
-    Load a JSONL dataset from disk.
-    """
+    """Load a JSONL dataset from disk."""
     records = []
 
     with open(dataset_path, "r", encoding="utf-8") as file:
         for line in file:
             line = line.strip()
-
-            if not line:
-                continue
-
-            records.append(json.loads(line))
+            if line:
+                records.append(json.loads(line))
 
     return records
 
 
 def _load_dataset(dataset):
-    """
-    Accept either:
-    - a list of dictionaries
-    - a JSONL file path
-    """
+    """Accept either a list of dictionaries or a JSONL file path."""
     if isinstance(dataset, (str, os.PathLike)):
         return _load_jsonl_dataset(dataset)
 
@@ -177,6 +149,11 @@ def _load_dataset(dataset):
     )
 
 
+def _normalise_page_name(page_name):
+    """Normalize Wikipedia page names to Unicode NFC."""
+    return unicodedata.normalize("NFC", str(page_name))
+
+
 def _extract_gold_evidence_sets(example):
     """
     Extract FEVER gold evidence identifiers.
@@ -186,9 +163,6 @@ def _extract_gold_evidence_sets(example):
 
     ClaimTrace internally identifies evidence as:
         PageName|line_number
-
-    Returns:
-        A list of evidence sets.
     """
     evidence = example.get("evidence", [])
 
@@ -219,6 +193,8 @@ def _extract_gold_evidence_sets(example):
                 except (TypeError, ValueError):
                     continue
 
+                page_name = _normalise_page_name(page_name)
+
                 current_set.add(
                     f"{page_name}|{line_number}"
                 )
@@ -231,8 +207,7 @@ def _extract_gold_evidence_sets(example):
 
 def _evidence_id_from_result(result):
     """
-    Convert a ClaimTrace retrieved-evidence record
-    into the same Page|line format used by gold evidence.
+    Convert retrieved evidence into normalized Page|line format.
     """
     if not isinstance(result, dict):
         return None
@@ -246,6 +221,8 @@ def _evidence_id_from_result(result):
         except (TypeError, ValueError):
             pass
 
+        doc_id = _normalise_page_name(doc_id)
+
         return f"{doc_id}|{line_num}"
 
     identifier = result.get("identifier")
@@ -258,21 +235,18 @@ def _evidence_id_from_result(result):
 
             try:
                 line_number = int(line_number)
+                page_name = _normalise_page_name(page_name)
                 return f"{page_name}|{line_number}"
             except ValueError:
                 pass
 
-        return identifier
+        return _normalise_page_name(identifier)
 
     return None
 
 
 def evidence_recall_at_k(per_claim_results, k=5):
-    """
-    Compute evidence Recall@K over verifiable claims.
-
-    NEI claims are excluded from evidence recall.
-    """
+    """Compute evidence Recall@K over verifiable claims."""
     verifiable_claims = 0
     successful_claims = 0
 
@@ -285,12 +259,10 @@ def evidence_recall_at_k(per_claim_results, k=5):
         verifiable_claims += 1
 
         retrieved = result.get("retrieved_evidence", [])
-
         retrieved_ids = set()
 
         for item in retrieved[:k]:
             evidence_id = _evidence_id_from_result(item)
-
             if evidence_id:
                 retrieved_ids.add(evidence_id)
 
@@ -324,17 +296,10 @@ def fever_score(per_claim_results):
     scores = []
 
     for result in per_claim_results:
-        gold_label = _normalise_label(
-            result.get("gold_label")
-        )
+        gold_label = _normalise_label(result.get("gold_label"))
+        predicted_label = _normalise_label(result.get("predicted_label"))
 
-        predicted_label = _normalise_label(
-            result.get("predicted_label")
-        )
-
-        classification_correct = (
-            gold_label == predicted_label
-        )
+        classification_correct = gold_label == predicted_label
 
         if not classification_correct:
             scores.append(0.0)
@@ -344,21 +309,13 @@ def fever_score(per_claim_results):
             scores.append(1.0)
             continue
 
-        gold_sets = result.get(
-            "gold_evidence_sets",
-            []
-        )
-
-        retrieved = result.get(
-            "retrieved_evidence",
-            []
-        )
+        gold_sets = result.get("gold_evidence_sets", [])
+        retrieved = result.get("retrieved_evidence", [])
 
         retrieved_ids = set()
 
         for item in retrieved:
             evidence_id = _evidence_id_from_result(item)
-
             if evidence_id:
                 retrieved_ids.add(evidence_id)
 
@@ -367,9 +324,7 @@ def fever_score(per_claim_results):
             for gold_set in gold_sets
         )
 
-        scores.append(
-            1.0 if evidence_correct else 0.0
-        )
+        scores.append(1.0 if evidence_correct else 0.0)
 
     return float(np.mean(scores))
 
@@ -381,54 +336,25 @@ def evaluate_dataset(
     top_k=5,
     max_samples=None,
 ):
-    """
-    Evaluate ClaimTrace on a dataset.
-
-    Parameters
-    ----------
-    pipeline:
-        ClaimTracePipeline instance.
-
-    dataset:
-        List of dictionaries or JSONL dataset path.
-
-    retrieval_method:
-        "bm25", "semantic", or "hybrid".
-
-    top_k:
-        Number of evidence sentences to retrieve.
-
-    max_samples:
-        Optional maximum number of dataset examples.
-
-    Returns
-    -------
-    dict
-        Complete evaluation results.
-    """
+    """Evaluate ClaimTrace on a dataset."""
     dataset = _load_dataset(dataset)
 
     if max_samples is not None:
         max_samples = int(max_samples)
 
         if max_samples < 0:
-            raise ValueError(
-                "max_samples must be >= 0"
-            )
+            raise ValueError("max_samples must be >= 0")
 
         dataset = dataset[:max_samples]
 
     y_true = []
     y_pred = []
-
     per_claim_results = []
 
     for index, example in enumerate(dataset):
         claim = example.get("claim", "")
 
-        gold_label = _normalise_label(
-            example.get("label")
-        )
+        gold_label = _normalise_label(example.get("label"))
 
         result = pipeline.verify_claim(
             claim,
@@ -436,74 +362,36 @@ def evaluate_dataset(
             top_k=top_k,
         )
 
-        predicted_label = _normalise_label(
-            result.get("verdict")
-        )
+        predicted_label = _normalise_label(result.get("verdict"))
 
-        retrieved_evidence = result.get(
-            "retrieved_evidence",
-            [],
-        )
+        retrieved_evidence = result.get("retrieved_evidence", [])
 
-        gold_evidence_sets = (
-            _extract_gold_evidence_sets(example)
-        )
+        gold_evidence_sets = _extract_gold_evidence_sets(example)
 
         y_true.append(gold_label)
         y_pred.append(predicted_label)
 
-        per_claim_results.append(
-            {
-                "index": index,
-                "id": example.get("id"),
-                "claim": claim,
-                "gold_label": gold_label,
-                "predicted_label": predicted_label,
-                "classification_correct": (
-                    gold_label == predicted_label
-                ),
-                "gold_evidence_sets": gold_evidence_sets,
-                "retrieved_evidence": retrieved_evidence,
-                "evidence_count": len(
-                    retrieved_evidence
-                ),
-                "confidence": result.get(
-                    "confidence",
-                    0.0,
-                ),
-                "model_type": result.get(
-                    "model_type"
-                ),
-                "retrieval_method": retrieval_method,
-                "latencies": result.get(
-                    "latencies",
-                    {},
-                ),
-            }
-        )
+        per_claim_results.append({
+            "index": index,
+            "id": example.get("id"),
+            "claim": claim,
+            "gold_label": gold_label,
+            "predicted_label": predicted_label,
+            "classification_correct": gold_label == predicted_label,
+            "gold_evidence_sets": gold_evidence_sets,
+            "retrieved_evidence": retrieved_evidence,
+            "evidence_count": len(retrieved_evidence),
+            "confidence": result.get("confidence", 0.0),
+            "model_type": result.get("model_type"),
+            "retrieval_method": retrieval_method,
+            "latencies": result.get("latencies", {}),
+        })
 
-    classification = compute_classification_metrics(
-        y_true,
-        y_pred,
-    )
+    classification = compute_classification_metrics(y_true, y_pred)
 
-    recall_at_5 = evidence_recall_at_k(
-        per_claim_results,
-        k=5,
-    )
-
-    recall_at_k = evidence_recall_at_k(
-        per_claim_results,
-        k=top_k,
-    )
-
-    score = fever_score(
-        per_claim_results
-    )
-
-    # ---------------------------------------------------------------
-    # Aggregate actual pipeline latency measurements.
-    # ---------------------------------------------------------------
+    recall_at_5 = evidence_recall_at_k(per_claim_results, k=5)
+    recall_at_k = evidence_recall_at_k(per_claim_results, k=top_k)
+    score = fever_score(per_claim_results)
 
     latency_metrics = {}
 
@@ -528,13 +416,10 @@ def evaluate_dataset(
 
     if hasattr(pipeline, "verifier"):
         verifier = pipeline.verifier
-
         if hasattr(verifier, "model_name"):
             model_name = verifier.model_name
 
-    timestamp = datetime.now(
-        timezone.utc
-    ).isoformat()
+    timestamp = datetime.now(timezone.utc).isoformat()
 
     results = {
         "dataset_size": len(dataset),
@@ -542,76 +427,31 @@ def evaluate_dataset(
         "top_k": top_k,
         "model_name": model_name,
         "evaluation_timestamp": timestamp,
-
         "latency_metrics": latency_metrics,
-
-        "accuracy": classification[
-            "accuracy"
-        ],
-
-        "macro_precision": classification[
-            "macro_precision"
-        ],
-
-        "macro_recall": classification[
-            "macro_recall"
-        ],
-
-        "macro_f1": classification[
-            "macro_f1"
-        ],
-
-        "evidence_recall_at_5": float(
-            recall_at_5
-        ),
-
-        "evidence_recall_at_k": float(
-            recall_at_k
-        ),
-
+        "accuracy": classification["accuracy"],
+        "macro_precision": classification["macro_precision"],
+        "macro_recall": classification["macro_recall"],
+        "macro_f1": classification["macro_f1"],
+        "evidence_recall_at_5": float(recall_at_5),
+        "evidence_recall_at_k": float(recall_at_k),
         "fever_score": float(score),
-
-        "confusion_matrix": classification[
-            "confusion_matrix"
-        ],
-
-        "labels": classification[
-            "labels"
-        ],
-
+        "confusion_matrix": classification["confusion_matrix"],
+        "labels": classification["labels"],
         "per_claim": per_claim_results,
-
-        # Backward-compatible key used by tests
-        # and earlier project scripts.
         "per_claim_results": per_claim_results,
     }
 
     return results
 
 
-def save_evaluation_results(
-    results,
-    output_path,
-):
-    """
-    Save evaluation results as JSON.
-    """
+def save_evaluation_results(results, output_path):
+    """Save evaluation results as JSON."""
     output_path = os.fspath(output_path)
 
-    parent = os.path.dirname(
-        os.path.abspath(output_path)
-    )
+    parent = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(parent, exist_ok=True)
 
-    os.makedirs(
-        parent,
-        exist_ok=True,
-    )
-
-    with open(
-        output_path,
-        "w",
-        encoding="utf-8",
-    ) as file:
+    with open(output_path, "w", encoding="utf-8") as file:
         json.dump(
             results,
             file,

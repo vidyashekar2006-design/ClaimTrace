@@ -33,3 +33,14 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Local Python environment
+.venv311/
+
+# Local backups
+*.backup
+*.bak
+artifacts/review_backup_*/
+
+# Downloaded benchmark dataset
+data/fever_dev_official.jsonl
