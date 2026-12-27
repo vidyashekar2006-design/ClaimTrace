@@ -833,40 +833,6 @@ with tab_method:
 
 
 with tab_eval:
-    st.markdown("### Run a fresh benchmark")
-
-    if st.button("Run Fresh Evaluation", type="primary", key="run_fresh_evaluation"):
-        with st.spinner("Running BM25, semantic and hybrid evaluations..."):
-            try:
-                result = subprocess.run(
-                    [
-                        sys.executable,
-                        str(ROOT / "scripts" / "run_evaluation.py"),
-                        "--mode",
-                        "quick",
-                    ],
-                    cwd=str(ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=900,
-                )
-
-                if result.returncode == 0:
-                    st.success("Fresh evaluation completed!")
-                    if result.stdout:
-                        st.code(result.stdout)
-                    st.rerun()
-                else:
-                    st.error("Evaluation failed.")
-                    if result.stdout:
-                        st.code(result.stdout)
-                    if result.stderr:
-                        st.code(result.stderr)
-
-            except subprocess.TimeoutExpired:
-                st.error("Evaluation timed out. Please try again.")
-            except OSError as exc:
-                st.error(f"Could not start evaluation: {exc}")
     summary = load_metrics()
 
     metadata = (

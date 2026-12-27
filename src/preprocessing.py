@@ -397,9 +397,8 @@ def parse_fever_lines(
             try:
                 line_idx = int(parts[0])
 
-                # Join remaining fields in case the sentence itself
-                # contains tab characters.
-                sent_text = "\t".join(parts[1:]).strip()
+                # The second field contains the sentence; later fields are entity metadata.
+                sent_text = parts[1].strip()
 
                 if sent_text:
                     sentences.append(

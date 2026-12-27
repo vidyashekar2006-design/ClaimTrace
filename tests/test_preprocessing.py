@@ -43,6 +43,23 @@ class TestPreprocessing(unittest.TestCase):
         self.assertEqual(parsed[1], (1, "Sentence one text ."))
         self.assertEqual(parsed[2], (2, "Sentence two text ."))
 
+    def test_parse_fever_lines_with_entity_metadata(self):
+        fever_lines = (
+            "0\tThe 1986 NBA Finals were played .\tNBA\t"
+            "National Basketball Association\tBoston Celtics\n"
+            "1\tHouston Rockets won the game .\tHouston Rockets"
+        )
+
+        parsed = parse_fever_lines(fever_lines)
+
+        self.assertEqual(
+            parsed,
+            [
+                (0, "The 1986 NBA Finals were played ."),
+                (1, "Houston Rockets won the game ."),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
