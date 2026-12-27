@@ -1,3 +1,4 @@
+
 """
 ClaimTrace Evaluation Module
 
@@ -8,6 +9,7 @@ Provides:
 - Confusion matrix
 - Per-claim evaluation results
 - Dataset evaluation with optional sample limiting
+- Retrieval, inference, and total latency metrics
 """
 
 import json
@@ -187,11 +189,6 @@ def _extract_gold_evidence_sets(example):
 
     Returns:
         A list of evidence sets.
-
-    Example:
-        [
-            {"Nikolaj_Coster-Waldau|3"}
-        ]
     """
     evidence = example.get("evidence", [])
 
@@ -200,7 +197,6 @@ def _extract_gold_evidence_sets(example):
 
     gold_sets = []
 
-    # FEVER can contain multiple annotation sets.
     for annotation_set in evidence:
         if not isinstance(annotation_set, list):
             continue
@@ -257,8 +253,6 @@ def _evidence_id_from_result(result):
     if identifier:
         identifier = str(identifier)
 
-        # ClaimTrace identifier format:
-        # PageName:line
         if ":" in identifier:
             page_name, line_number = identifier.rsplit(":", 1)
 
@@ -277,10 +271,6 @@ def evidence_recall_at_k(per_claim_results, k=5):
     """
     Compute evidence Recall@K over verifiable claims.
 
-    A claim counts as retrieved if at least one of its
-    gold evidence sentences appears in the top-K retrieved
-    evidence sentences.
-
     NEI claims are excluded from evidence recall.
     """
     verifiable_claims = 0
@@ -289,7 +279,6 @@ def evidence_recall_at_k(per_claim_results, k=5):
     for result in per_claim_results:
         gold_sets = result.get("gold_evidence_sets", [])
 
-        # No gold evidence means NOT ENOUGH INFO.
         if not gold_sets:
             continue
 
@@ -305,8 +294,6 @@ def evidence_recall_at_k(per_claim_results, k=5):
             if evidence_id:
                 retrieved_ids.add(evidence_id)
 
-        # FEVER allows multiple acceptable evidence sets.
-        # One complete set being retrieved is sufficient.
         matched = any(
             gold_set.issubset(retrieved_ids)
             for gold_set in gold_sets
@@ -325,10 +312,10 @@ def fever_score(per_claim_results):
     """
     Compute an official-style FEVER score.
 
-    For SUPPORTED / REFUTED:
+    SUPPORTED / REFUTED:
         Correct classification AND correct evidence.
 
-    For NOT ENOUGH INFO:
+    NOT ENOUGH INFO:
         Correct classification is sufficient.
     """
     if not per_claim_results:
@@ -353,7 +340,6 @@ def fever_score(per_claim_results):
             scores.append(0.0)
             continue
 
-        # NEI does not require evidence.
         if gold_label == LABEL_NEI:
             scores.append(1.0)
             continue
@@ -404,9 +390,7 @@ def evaluate_dataset(
         ClaimTracePipeline instance.
 
     dataset:
-        Either:
-        - list of dictionaries
-        - path to a JSONL dataset
+        List of dictionaries or JSONL dataset path.
 
     retrieval_method:
         "bm25", "semantic", or "hybrid".
@@ -517,6 +501,29 @@ def evaluate_dataset(
         per_claim_results
     )
 
+    # ---------------------------------------------------------------
+    # Aggregate actual pipeline latency measurements.
+    # ---------------------------------------------------------------
+
+    latency_metrics = {}
+
+    latency_keys = {
+        "avg_retrieval_latency_sec": "retrieval_seconds",
+        "avg_verification_latency_sec": "inference_seconds",
+        "avg_total_latency_sec": "total_seconds",
+    }
+
+    for metric_name, latency_key in latency_keys.items():
+        values = [
+            float(item["latencies"][latency_key])
+            for item in per_claim_results
+            if item.get("latencies", {}).get(latency_key) is not None
+        ]
+
+        latency_metrics[metric_name] = (
+            float(np.mean(values)) if values else 0.0
+        )
+
     model_name = "ClaimTrace NLI Verifier"
 
     if hasattr(pipeline, "verifier"):
@@ -535,6 +542,8 @@ def evaluate_dataset(
         "top_k": top_k,
         "model_name": model_name,
         "evaluation_timestamp": timestamp,
+
+        "latency_metrics": latency_metrics,
 
         "accuracy": classification[
             "accuracy"
