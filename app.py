@@ -676,101 +676,61 @@ if result:
         d.metric("Unique source domains", aggregation.get("unique_domains", "—"))
 
         st.markdown('<hr class="eyebrow-rule">', unsafe_allow_html=True)
-        left, right = st.columns([1.05, 1.3], gap="large")
+        st.markdown(
+            '<div class="section-heading">Evidence trail</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            '<div class="section-note">Live web passages analysed by the verifier.</div>',
+            unsafe_allow_html=True,
+        )
 
-        with left:
-            st.markdown(
-                '<div class="section-heading">Model assessment</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                '<div class="section-note">Aggregated NLI scores across retrieved evidence.</div>',
-                unsafe_allow_html=True,
-            )
-            if decomposition.get("is_compound") and subclaim_results:
-                st.caption("Each component has its own evidence retrieval and NLI assessment. The overall verdict follows the conservative all-components policy.")
-                subclaim_frame = pd.DataFrame([
-                    {
-                        "Subclaim": item.get("id", ""),
-                        "Verdict": item.get("display_verdict", "NOT ENOUGH INFO"),
-                        "Model score": float(item.get("confidence", 0.0) or 0.0),
-                    }
-                    for item in subclaim_results
-                ])
-                st.dataframe(subclaim_frame, hide_index=True, use_container_width=True)
-            else:
-                prob_df = pd.DataFrame(
-                    {
-                        "Class": [LABEL_SUPPORTED, LABEL_REFUTED, LABEL_NEI],
-                        "Score": [
-                            probabilities[LABEL_SUPPORTED],
-                            probabilities[LABEL_REFUTED],
-                            probabilities[LABEL_NEI],
-                        ],
-                    }
-                ).set_index("Class")
-                st.bar_chart(prob_df, horizontal=True, x="Score")
-            st.caption("Verifier: MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli")
-            st.caption(
-                f"Aggregation status: {aggregation.get('status', 'Not reported')}"
-            )
+        if result.get("subclaim_reports"):
+            for subreport in result.get("subclaim_reports", []):
+                with st.expander(f"{subreport.get('id', 'Subclaim')} · {subreport.get('claim', '')}"):
+                    nested = subreport.get("report", {}) or {}
+                    nested_items = nested.get("evidence_verification", []) or []
+                    if not nested_items:
+                        st.warning("No evidence passages were successfully verified for this component.")
+                    for index, item in enumerate(nested_items, start=1):
+                        st.markdown(f"**{index}. {html.escape(str(item.get('title') or 'Web source'))}**")
+                        st.write(str(item.get("evidence") or ""))
+                        if str(item.get("url") or "").startswith(("https://", "http://")):
+                            st.markdown(f"[Open original source]({item.get('url')})")
+        elif not evidence_verification:
+            st.warning("No evidence passages were successfully verified.")
+        else:
+            for index, item in enumerate(evidence_verification, start=1):
+                title = str(item.get("title") or f"Web source {index}")
+                url = str(item.get("url") or "")
+                source = str(item.get("source") or "")
+                passage = str(item.get("evidence") or "")
+                label = str(item.get("label") or LABEL_NEI)
+                score = float(item.get("retrieval_score", 0.0) or 0.0)
+                item_confidence = float(item.get("confidence", 0.0) or 0.0)
 
-        with right:
-            st.markdown(
-                '<div class="section-heading">Evidence trail</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                '<div class="section-note">Live web passages analysed by the verifier.</div>',
-                unsafe_allow_html=True,
-            )
-
-            if result.get("subclaim_reports"):
-                for subreport in result.get("subclaim_reports", []):
-                    with st.expander(f"{subreport.get('id', 'Subclaim')} · {subreport.get('claim', '')}"):
-                        nested = subreport.get("report", {}) or {}
-                        nested_items = nested.get("evidence_verification", []) or []
-                        if not nested_items:
-                            st.warning("No evidence passages were successfully verified for this component.")
-                        for index, item in enumerate(nested_items, start=1):
-                            st.markdown(f"**{index}. {html.escape(str(item.get('title') or 'Web source'))}**")
-                            st.write(str(item.get("evidence") or ""))
-                            if str(item.get("url") or "").startswith(("https://", "http://")):
-                                st.markdown(f"[Open original source]({item.get('url')})")
-            elif not evidence_verification:
-                st.warning("No evidence passages were successfully verified.")
-            else:
-                for index, item in enumerate(evidence_verification, start=1):
-                    title = str(item.get("title") or f"Web source {index}")
-                    url = str(item.get("url") or "")
-                    source = str(item.get("source") or "")
-                    passage = str(item.get("evidence") or "")
-                    label = str(item.get("label") or LABEL_NEI)
-                    score = float(item.get("retrieval_score", 0.0) or 0.0)
-                    item_confidence = float(item.get("confidence", 0.0) or 0.0)
-
-                    st.markdown(
-                        f"""
-                        <div class="evidence-shell">
-                          <div class="evidence-top">
-                            <span class="evidence-source">
-                              EVIDENCE {index:02d} · {html.escape(source or title)}
-                            </span>
-                            <span class="score-pill">{html.escape(label)} · {item_confidence:.1%}</span>
-                          </div>
-                          <div style="font-weight:600;margin:.45rem 0">
-                            {html.escape(title)}
-                          </div>
-                          <div class="evidence-quote">{html.escape(passage)}</div>
-                          <div class="small-label" style="margin-top:.8rem">
-                            Retrieval relevance score: {score:.4f}
-                          </div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                    if url.startswith(("https://", "http://")):
-                        st.markdown(f"[Open original source]({url})")
+                st.markdown(
+                    f"""
+                    <div class="evidence-shell">
+                      <div class="evidence-top">
+                        <span class="evidence-source">
+                          EVIDENCE {index:02d} · {html.escape(source or title)}
+                        </span>
+                        <span class="score-pill">{html.escape(label)} · {item_confidence:.1%}</span>
+                      </div>
+                      <div style="font-weight:600;margin:.45rem 0">
+                        {html.escape(title)}
+                      </div>
+                      <div class="evidence-quote">{html.escape(passage)}</div>
+                      <div class="small-label" style="margin-top:.8rem">
+                        Retrieval relevance score: {score:.4f}
+                      </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if url.startswith(("https://", "http://")):
+                    st.markdown(f"[Open original source]({url})")
 
         errors = result.get("errors", []) or []
         if errors:
