@@ -10,6 +10,7 @@ Run locally:
 import html
 import json
 import sys
+import subprocess
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -513,12 +514,14 @@ with st.sidebar:
     methods = normalize_method_metrics(metrics.get("methods", {}))
     current_metrics = methods.get(retrieval_method.lower(), {})
 
+    
     if current_metrics:
         st.markdown("---")
         st.markdown(
             '<div class="eyebrow">Saved benchmark</div>',
             unsafe_allow_html=True,
         )
+
         try:
             accuracy = float(current_metrics.get("accuracy", 0) or 0)
             accuracy_text = f"{accuracy:.1%}"
@@ -526,12 +529,16 @@ with st.sidebar:
             accuracy_text = "—"
 
         st.metric("Sample accuracy", accuracy_text)
-        st.metric("Macro F1", safe_number(current_metrics.get("macro_f1")))
+        st.metric(
+            "Macro F1",
+            safe_number(current_metrics.get("macro_f1")),
+        )
+
         st.caption(
-            f"Evaluation sample: "
-            f"{metrics.get('metadata', {}).get('eval_file', 'Not recorded')} · "
+            f"Dataset: {metrics.get('dataset', 'Not recorded')} · "
             f"{current_metrics.get('sample_size', '—')} claims"
         )
+
 
     st.markdown("---")
     st.caption("AI & Data Science · Research prototype")
@@ -826,6 +833,40 @@ with tab_method:
 
 
 with tab_eval:
+    st.markdown("### Run a fresh benchmark")
+
+    if st.button("Run Fresh Evaluation", type="primary", key="run_fresh_evaluation"):
+        with st.spinner("Running BM25, semantic and hybrid evaluations..."):
+            try:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts" / "run_evaluation.py"),
+                        "--mode",
+                        "quick",
+                    ],
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                )
+
+                if result.returncode == 0:
+                    st.success("Fresh evaluation completed!")
+                    if result.stdout:
+                        st.code(result.stdout)
+                    st.rerun()
+                else:
+                    st.error("Evaluation failed.")
+                    if result.stdout:
+                        st.code(result.stdout)
+                    if result.stderr:
+                        st.code(result.stderr)
+
+            except subprocess.TimeoutExpired:
+                st.error("Evaluation timed out. Please try again.")
+            except OSError as exc:
+                st.error(f"Could not start evaluation: {exc}")
     summary = load_metrics()
 
     metadata = (
@@ -846,13 +887,13 @@ with tab_eval:
         if values.get("sample_size") is not None
     ]
 
-    if metadata:
-        st.caption(
-            f"Saved run: "
-            f"{metadata.get('formatted_time', metadata.get('timestamp', 'Time not recorded'))} · "
-            f"Evaluation file: {metadata.get('eval_file', 'Not recorded')} · "
-            f"Sample size(s): {', '.join(sorted(set(sample_sizes))) or 'Not recorded'}"
-        )
+if isinstance(summary, dict) and summary:
+    st.caption(
+        f"Saved run: {summary.get('generated_at', 'Time not recorded')} · "
+        f"Dataset: {summary.get('dataset', 'Not recorded')} · "
+        f"Mode: {summary.get('mode', 'Not recorded')} · "
+        f"Sample size(s): {', '.join(sorted(set(sample_sizes))) or 'Not recorded'}"
+    )
 
     if EVAL_CSV_PATH.exists():
         try:
@@ -886,12 +927,15 @@ with tab_eval:
         for method_name, values in methods_data.items():
             try:
                 latency = float(
-                    values.get(
-                        "total_latency_sec",
-                        values.get("avg_latency_sec", 0),
-                    )
-                    or 0
-                ) * 1000
+    values.get(
+        "avg_total_latency_sec",
+        values.get(
+            "total_latency_sec",
+            values.get("avg_latency_sec", 0),
+        ),
+    )
+    or 0
+) * 1000
             except (TypeError, ValueError):
                 latency = 0.0
 
